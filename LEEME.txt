@@ -1,0 +1,20 @@
+HORMIGUITA - version independiente
+
+INSTALAR (desde el iPad, sin Mac)
+1. En Archivos, toca el zip para descomprimirlo.
+2. Crea una cuenta gratis en github.com y un repositorio nuevo, publico (Public), por ejemplo "gastos".
+3. En el repositorio: Add file > Upload files. Selecciona TODOS los archivos de la carpeta y confirma con Commit changes.
+4. Settings > Pages > Source: "Deploy from a branch" > Branch: main, carpeta / (root) > Save. Espera unos 10 minutos.
+5. Abre en Safari la direccion que aparece ahi (https://TU-USUARIO.github.io/gastos/).
+6. Compartir > Agregar a inicio. Abre la app desde ese icono ANTES de anotar nada.
+7. Repite los pasos 5 y 6 en el iPhone.
+
+NUNCA SUBAS A GITHUB tus estados de cuenta, ni las copias, ni los CSV. El repositorio es publico.
+
+DATOS
+- Quedan solo en cada equipo. El iPhone y el iPad no se sincronizan.
+- Resumen > Copia de respaldo crea un archivo cifrado con tu clave. Restaurarlo en otro equipo reemplaza lo que ese equipo tenga.
+- Si borras el icono de la app, se borran los datos.
+
+ACTUALIZAR
+Sube los archivos nuevos encima de los anteriores. sw.js debe cambiar de numero.
