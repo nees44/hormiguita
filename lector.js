@@ -65,6 +65,7 @@ const LECTOR = (() => {
       while (m = g.exec(S)) { const d = fecha(m[0]); if (!d || !d.y) continue; const s = d.y + '-' + String(d.mo).padStart(2, '0') + '-' + String(d.d).padStart(2, '0'); if (s <= hoy && d.y > 2000 && L.days(s, hoy) < 3700) { if (!ref || s > ref) ref = s; if (/corte|cierre|\bal\b/.test(S) && (!corte || s > corte)) corte = s; } } }
     const fin = corte || ref || hoy;
     const isoDe = d => { const p = (y) => y + '-' + String(d.mo).padStart(2, '0') + '-' + String(d.d).padStart(2, '0'); if (d.y) return p(d.y); const y = +fin.slice(0, 4); return p(y) > L.addD(fin, 10) || p(y) > hoy ? p(y - 1) : p(y); };
+    const haySoles = filas.some(f => f.some(w => /^(soles|s\/\.?)/.test(sin(w.s)))); let monI = -99;
     let cols = [], colTea = [], colCuo = [], uc = -9, mon = 'PEN', prev = null; const movs = [], dudas = []; let signo = false;
     filas.forEach((f, i) => {
       const t = f.map(w => w.s).join(' ').trim(), S = sin(t); if (!t) return;
@@ -80,8 +81,12 @@ const LECTOR = (() => {
       if (!F) {
         if (!ms.length && tabla && f.length > 2 && f.some(w => /^fecha/.test(sin(w.s)))) colCuo = f.filter(w => /^(n\W*\s*)?(de )?cuotas?\b/.test(sin(w.s)) && !/monto|importe|valor/.test(sin(w.s))).map(w => w.x);
         if (!ms.length && f.filter(w => /^(fecha|descripcion|detalle|concepto|cuotas?|capital|interes(es)?|total|monto|importe|tea|tasa)\W*$/.test(sin(w.s))).length >= 3) colTea = f.filter(w => /^(tea|tasa)\b/.test(sin(w.s)));
+        // La tabla de cuotas tiene sus propias columnas: ya no valen «Soles» y «Dólares» de la tabla anterior
+        if (!ms.length && tarjeta && f.filter(w => /^(cuotas?|capital|interes(es)?|tea|tasa|original|total)\W*$/.test(sin(w.s))).length >= 2 && !cabecera(f).some(c => ['pen', 'usd'].includes(c.k))) {
+          cols = cols.filter(c => !['pen', 'usd'].includes(c.k)); if (haySoles && i - monI > 6) mon = 'PEN';
+        }
         if (!ms.length) { const c = cabecera(f), din = c.filter(x => DIN.includes(x.k)); if (c.length >= 2 && din.length || (i - uc <= 3 && din.length)) { const lejos = i - uc > 3; cols = lejos ? c : [...cols, ...c]; uc = i; } }
-        const x = !cols.length || i !== uc ? /moneda\W+(soles|dolares|usd|pen|s\/|us\$)|\b(?:en|cuotas|movimientos|cuenta\D{0,20})\s+(soles|dolares)\b/.exec(S) : null; if (x) mon = /dol|us/.test(x[1] || x[2]) ? 'USD' : 'PEN';
+        const x = !cols.length || i !== uc ? /moneda\W+(soles|dolares|usd|pen|s\/|us\$)|\b(?:en|cuotas|movimientos|cuenta\D{0,20})\s+(soles|dolares)\b/.exec(S) : null; if (x) { mon = /dol|us/.test(x[1] || x[2]) ? 'USD' : 'PEN'; monI = i; }
         if (/saldo (anterior|inicial)/.test(S) && ms.length) prev = ms[ms.length - 1].v * (ms[ms.length - 1].neg ? -1 : 1);
         return;
       }
@@ -106,7 +111,9 @@ const LECTOR = (() => {
       const sv = sal ? sal.v * (sal.neg ? -1 : 1) : null, dif = sv !== null && prev !== null ? L.r2(sv - prev) : null;
       if (!tarjeta && dif !== null && Math.abs(Math.abs(dif) - m.v) < .006) ent = dif > 0; // el saldo confirma si entró o salió
       if (sv !== null) prev = sv;
-      const monC = tabla && f.find(w => cols.some(c => c.k === 'mon' && c.x === w.x)), usd = m.k === 'usd' || m.usd || (monC && /us|dol|\$/i.test(monC.s)) || (m.k !== 'pen' && !monC && (/\b(us\$|usd)/i.test(t) || mon === 'USD'));
+      const monC = tabla && f.find(w => cols.some(c => c.k === 'mon' && c.x === w.x)), ant = sin(f[f.indexOf(m.w) - 1]?.s || ''), pone = /^s\/\.?/i.test(m.w.s) || /^s\/\.?$/.test(ant) ? 'PEN' : m.usd || /^(us\$|\$|usd)$/.test(ant) ? 'USD' : null;
+      if (cu && can.length > 1 && ['pen', 'usd'].includes(m.k) && !tabla) m.k = null; // capital, interés y total son de una sola moneda
+      const usd = pone ? pone === 'USD' : m.k === 'usd' || (monC && /us|dol|\$/i.test(monC.s)) || (m.k !== 'pen' && !monC && (/\b(us\$|usd)/i.test(t) || mon === 'USD'));
       movs.push({ f: F, o: desc || 'Movimiento', D, neg: m.neg, porSigno, m: m.v, c: usd ? 'USD' : 'PEN', ent, cu: cu ? cu.n + '/' + cu.t : null, tea: tea > 0 && tea <= 300 ? tea : null });
     });
     // En tarjetas, unos bancos ponen el pago en negativo y otros las compras: decide lo que más se repite
