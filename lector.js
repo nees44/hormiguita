@@ -106,6 +106,6 @@ const LECTOR = (() => {
     }
     return { corte, movs, dudas };
   }
-  return { lee, esCredito, fecha, monto };
+  return { lee, esCredito, fecha, monto, cat: s => cat(sin(s)) };
 })();
 if (typeof module !== 'undefined') module.exports = LECTOR;
