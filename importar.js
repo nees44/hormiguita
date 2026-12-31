@@ -44,7 +44,7 @@ const IMP = (() => {
 
   const clave = s => String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z ]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40).trim();
   const montos = t => new Set([...(t.match(/\d[\d.,]*/g) || []), ...(t.match(/\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{1,3}(?:\.\d{3})+,\d{1,2}|\d+[.,]\d{1,2}|\d+/g) || [])].map(x => Math.round(L.num(x.replace(/[.,]+$/, '')) * 100)));
-  const TIPOS = ['gasto', 'ingreso', 'pago_tarjeta', 'traspaso', 'devolucion', 'prestamo'];
+  const TIPOS = ['gasto', 'ingreso', 'pago_tarjeta', 'traspaso', 'devolucion', 'prestamo', 'desembolso'];
   // Valida la respuesta; "visto" dice si el monto de verdad está en el archivo
   function limpia(r, src, { cats, hoy, corte }) {
     const ms = montos(src), out = [];
@@ -54,7 +54,7 @@ const IMP = (() => {
       const t = TIPOS.includes(x.t) ? x.t : 'gasto', cu = /^(\d{1,2})\s*\/\s*(\d{1,2})$/.exec(x.cu || ''), o = String(x.o || x.n || '').slice(0, 120);
       let n = (String(x.n || '').trim() || o || 'Movimiento').slice(0, 60);
       if (cu && +cu[2] > 1) { n = `${n.slice(0, 44)} (cuota ${+cu[1]}/${+cu[2]})`; if (+cu[1] > 1 && corte && corte > f) f = corte; }
-      out.push({ f, o, n, m: L.r2(m), c: x.c === 'USD' ? 'USD' : 'PEN', t, cat: t === 'prestamo' ? 'deudas' : cats[x.cat] ? x.cat : 'otros', h: t === 'gasto' && x.h === true, cu: !!cu, visto: ms.has(Math.round(m * 100)) });
+      out.push({ f, o, n, m: L.r2(m), c: x.c === 'USD' ? 'USD' : 'PEN', t, cat: t === 'prestamo' || t === 'desembolso' ? 'deudas' : cats[x.cat] ? x.cat : 'otros', h: t === 'gasto' && x.h === true, cu: !!cu, cuN: cu && +cu[2] > 1 ? [+cu[1], +cu[2]] : null, tea: x.tea || 0, visto: ms.has(Math.round(m * 100)) });
     }
     return out;
   }

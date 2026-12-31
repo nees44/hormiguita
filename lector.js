@@ -30,7 +30,7 @@ const LECTOR = (() => {
   const cat = t => (CATS.find(([, r]) => r.test(t)) || ['otros'])[0];
   const titulo = s => s.toLowerCase().replace(/(^|[\s(])(\p{L})/gu, (m, a, b) => a + b.toUpperCase());
   function nombre(o) {
-    let n = o.replace(/(?<!\d)9\d{2}[ -]?\d{3}[ -]?\d{3}(?!\d)/g, ' ').replace(/\b[\dXx*]{6,}\b/g, ' ').replace(/^\s*\d{3,}\s+/, ' ').replace(/\s+consumo\s*$/i, '').replace(/^(compra( en| pos)?|consumo( en)?|cargo( por)?|pos|visa|mc)\b[\s:*-]+/i, '').replace(/[*_|]+/g, ' ').replace(/\s+/g, ' ').trim();
+    let n = o.replace(/(?<!\d)9\d{2}[ -]?\d{3}[ -]?\d{3}(?!\d)/g, ' ').replace(/\b[\dXx*]{6,}\b/g, ' ').replace(/^\s*\d{3,}\s+/, ' ').replace(/\s+consumo\s*$/i, '').replace(/^(compra(?! (de )?deuda)( en| pos)?|consumo( en)?|cargo( por)?|pos|visa|mc)\b[\s:*-]+/i, '').replace(/[*_|]+/g, ' ').replace(/\s+/g, ' ').trim();
     return titulo(n || o).slice(0, 60) || 'Movimiento';
   }
 
@@ -41,6 +41,23 @@ const LECTOR = (() => {
     return n >= (/cuenta (de )?(ahorros?|corriente|sueldo)|saldo contable/.test(S) ? 3 : 2);
   }
 
+  // Préstamos y compras de deuda que se cobran dentro de la tarjeta
+  const DEUDA = /compra (de )?deuda|traslado (de )?(deuda|saldo)|consolidacion|prestamo|credito (en )?efectivo|extra ?cash|credi ?cash|efectivo (preferente|en cuotas)|refinanc|reprogramac|fraccionam/, DEUDA_CU = /disposicion|avance|efectivo|cash/;
+  function cuotaEn(resto) {
+    const vale = m => m && +m[1] > 0 && +m[1] <= +m[2] && +m[2] > 1 ? { n: +m[1], t: +m[2] } : null;
+    for (const w of resto) { const c = vale(/^(?:cuotas?|cuo|cta|c)?[.:]?(\d{1,2})\/(\d{1,2})$/i.exec(w.s)); if (c) return { ...c, ws: [w] }; }
+    for (let i = 0; i + 2 < resto.length; i++) { const g = resto.slice(i, i + 3), c = /^(de|\/)$/i.test(g[1].s) && /^\d{1,2}$/.test(g[0].s) && /^\d{1,2}$/.test(g[2].s) && vale([0, g[0].s, g[2].s]); if (c) return { ...c, ws: g }; }
+    for (const w of resto) { const x = /\b(?:cuotas?|cuo|cta)\.?\s*(\d{1,2})\s*(?:\/|de)\s*(\d{1,2})\b/i.exec(w.s) || /\s(\d{1,2})\/(\d{1,2})$/.exec(w.s), c = vale(x); if (c) return { ...c, ws: [], txt: x[0] }; }
+    return null;
+  }
+  // En una fila con cuotas puede venir el monto original, capital, interés y total: devuelve lo que se cobra este mes
+  function montoCuota(can, N) {
+    const v = can.map(m => m.v);
+    if (can.length === 2) { const hi = v[0] >= v[1] ? 0 : 1; return can[v[hi] / v[1 - hi] > Math.min(2, N * .7) ? 1 - hi : hi]; }
+    for (let i = 2; i < can.length; i++) if (Math.abs(v[i - 2] + v[i - 1] - v[i]) < .02) return can[i];
+    return can[can.length - 1];
+  }
+
   function lee(filas, { tarjeta, hoy, umbral, tabla }) {
     // Año: fechas completas del documento; la mayor que no sea futura marca el fin del periodo
     let ref = null, corte = null;
@@ -48,12 +65,12 @@ const LECTOR = (() => {
       while (m = g.exec(S)) { const d = fecha(m[0]); if (!d || !d.y) continue; const s = d.y + '-' + String(d.mo).padStart(2, '0') + '-' + String(d.d).padStart(2, '0'); if (s <= hoy && d.y > 2000 && L.days(s, hoy) < 3700) { if (!ref || s > ref) ref = s; if (/corte|cierre|\bal\b/.test(S) && (!corte || s > corte)) corte = s; } } }
     const fin = corte || ref || hoy;
     const isoDe = d => { const p = (y) => y + '-' + String(d.mo).padStart(2, '0') + '-' + String(d.d).padStart(2, '0'); if (d.y) return p(d.y); const y = +fin.slice(0, 4); return p(y) > L.addD(fin, 10) || p(y) > hoy ? p(y - 1) : p(y); };
-    let cols = [], uc = -9, mon = 'PEN', prev = null; const movs = [], dudas = []; let signo = false;
+    let cols = [], colTea = [], colCuo = [], uc = -9, mon = 'PEN', prev = null; const movs = [], dudas = []; let signo = false;
     filas.forEach((f, i) => {
       const t = f.map(w => w.s).join(' ').trim(), S = sin(t); if (!t) return;
       // Fecha: al inicio en PDF, en cualquier celda en tablas
       let F = null, ini = 0; const usadas = new Set();
-      if (tabla) { for (const w of f) { const d = fecha(w.s); if (d && d.n >= w.s.trim().length - 1) { usadas.add(w); const s = isoDe(d); if (!F || s < F) F = s; } } }
+      if (tabla) { const conAnio = tarjeta && f.some(w => fecha(w.s)?.y); for (const w of f) { const d = fecha(w.s); if (tarjeta && d && !d.y && /^\d{1,2}\/\d{1,2}$/.test(w.s) && (conAnio || colCuo.includes(w.x))) continue; if (d && d.n >= w.s.trim().length - 1) { usadas.add(w); const s = isoDe(d); if (!F || s < F) F = s; } } }
       else for (let k = 0; k < 2 && ini < f.length; k++) {
         const r = f.slice(ini).map(w => w.s).join(' '), d = fecha(r); if (!d) break;
         const s = isoDe(d); if (!F || s < F) F = s; let n = 0; while (n < d.n && ini < f.length) { n += f[ini].s.length + 1; usadas.add(f[ini]); ini++; }
@@ -61,6 +78,8 @@ const LECTOR = (() => {
       const resto = f.filter(w => !usadas.has(w)), ms = [];
       for (const w of resto) { const c = tabla && cols.find(c => c.x === w.x && DIN.includes(c.k)), m = monto(w.s, !!c); if (m) ms.push({ ...m, w }); }
       if (!F) {
+        if (!ms.length && tabla && f.length > 2 && f.some(w => /^fecha/.test(sin(w.s)))) colCuo = f.filter(w => /^(n\W*\s*)?(de )?cuotas?\b/.test(sin(w.s)) && !/monto|importe|valor/.test(sin(w.s))).map(w => w.x);
+        if (!ms.length && f.filter(w => /^(fecha|descripcion|detalle|concepto|cuotas?|capital|interes(es)?|total|monto|importe|tea|tasa)\W*$/.test(sin(w.s))).length >= 3) colTea = f.filter(w => /^(tea|tasa)\b/.test(sin(w.s)));
         if (!ms.length) { const c = cabecera(f), din = c.filter(x => DIN.includes(x.k)); if (c.length >= 2 && din.length || (i - uc <= 3 && din.length)) { const lejos = i - uc > 3; cols = lejos ? c : [...cols, ...c]; uc = i; } }
         const x = !cols.length || i !== uc ? /moneda\W+(soles|dolares|usd|pen|s\/|us\$)|\b(?:en|cuotas|movimientos|cuenta\D{0,20})\s+(soles|dolares)\b/.exec(S) : null; if (x) mon = /dol|us/.test(x[1] || x[2]) ? 'USD' : 'PEN';
         if (/saldo (anterior|inicial)/.test(S) && ms.length) prev = ms[ms.length - 1].v * (ms[ms.length - 1].neg ? -1 : 1);
@@ -70,19 +89,25 @@ const LECTOR = (() => {
       if (NO.test(S)) { if (/saldo (anterior|inicial)/.test(S)) prev = ms[ms.length - 1].v; return; }
       const de = m => { let b = null, d = 1e9; for (const c of cols) if (DIN.includes(c.k)) { const x = tabla ? (c.x === m.w.x ? 0 : 1e8) : Math.min(Math.abs(c.x2 - m.w.x2), Math.abs(c.x - m.w.x), Math.abs((c.x + c.x2) / 2 - (m.w.x + m.w.x2) / 2)); if (x < d) { d = x; b = c.k; } } return d < (tabla ? 1 : 70) ? b : null; };
       ms.forEach(m => m.k = de(m));
+      let tea = null, wTea = null; const pc = tarjeta && /(\d{1,3}(?:[.,]\d{1,2})?) ?%/.exec(t); if (pc) tea = L.num(pc[1]);
+      if (tarjeta) {
+        const lej = (c, w) => tabla ? (c.x === w.x ? 0 : 1e8) : Math.min(Math.abs(c.x2 - w.x2), Math.abs(c.x - w.x));
+        const w = resto.find(w => /^\d{1,3}([.,]\d{1,2})?%?$/.test(w.s) && colTea.some(c => lej(c, w) < 15));
+        if (w) { tea ??= L.num(w.s); wTea = w; } ms.splice(0, ms.length, ...ms.filter(m => m.w !== w && f[f.indexOf(m.w) + 1]?.s !== '%')); if (!ms.length) return;
+      }
       let sal = ms.find(m => m.k === 'saldo'), can = ms.filter(m => m !== sal && m.v > 0);
-      const cu = tarjeta && resto.map(w => /^(\d{1,2})\/(\d{1,2})$/.exec(w.s)).find(m => m && +m[1] <= +m[2] && +m[2] > 1 && +m[1] > 0);
+      const cu = tarjeta && cuotaEn(resto);
       if (!can.length) return;
       if (!tarjeta && !sal && !tabla && can.length > 1 && !can.some(m => ['sale', 'entra'].includes(m.k))) { sal = can.pop(); }
-      const m = cu && can.length > 2 ? can[can.length - 1] : can.find(m => ['sale', 'entra', 'pen', 'usd', 'monto'].includes(m.k)) || can[tarjeta ? can.length - 1 : 0];
-      const desc = resto.filter(w => !ms.some(x => x.w === w) && !/^(s\/\.?|us\$|\$|-|\+|\d{1,2}\/\d{1,2})$/i.test(w.s) && !/^\d{1,2}:\d{2}/.test(w.s)).map(w => w.s).join(' ').replace(/\s+/g, ' ').trim(), D = sin(desc);
+      const m = cu && can.length > 1 ? montoCuota(can, cu.t) : can.find(m => ['sale', 'entra', 'pen', 'usd', 'monto'].includes(m.k)) || can[tarjeta ? can.length - 1 : 0];
+      const desc = resto.filter(w => !ms.some(x => x.w === w) && w !== wTea && !(cu && cu.ws.includes(w)) && !/^\d{0,3}([.,]\d{1,2})?%$/.test(w.s) && !/^(s\/\.?|us\$|\$|-|\+|\d{1,2}\/\d{1,2})$/i.test(w.s) && !/^\d{1,2}:\d{2}/.test(w.s)).map(w => w.s).join(' ').replace(cu && cu.txt || '\0', ' ').replace(cu ? /\bcuotas?\s*$/i : '\0', '').replace(/\s+/g, ' ').trim(), D = sin(desc);
       let ent = m.k === 'entra' ? true : m.k === 'sale' ? false : null;
       const porSigno = ent === null; if (m.neg) { signo = true; if (porSigno) ent = tarjeta; }
       const sv = sal ? sal.v * (sal.neg ? -1 : 1) : null, dif = sv !== null && prev !== null ? L.r2(sv - prev) : null;
       if (!tarjeta && dif !== null && Math.abs(Math.abs(dif) - m.v) < .006) ent = dif > 0; // el saldo confirma si entró o salió
       if (sv !== null) prev = sv;
       const monC = tabla && f.find(w => cols.some(c => c.k === 'mon' && c.x === w.x)), usd = m.k === 'usd' || m.usd || (monC && /us|dol|\$/i.test(monC.s)) || (m.k !== 'pen' && !monC && (/\b(us\$|usd)/i.test(t) || mon === 'USD'));
-      movs.push({ f: F, o: desc || 'Movimiento', D, neg: m.neg, porSigno, m: m.v, c: usd ? 'USD' : 'PEN', ent, cu: cu ? cu[0] : null });
+      movs.push({ f: F, o: desc || 'Movimiento', D, neg: m.neg, porSigno, m: m.v, c: usd ? 'USD' : 'PEN', ent, cu: cu ? cu.n + '/' + cu.t : null, tea: tea > 0 && tea <= 300 ? tea : null });
     });
     // En tarjetas, unos bancos ponen el pago en negativo y otros las compras: decide lo que más se repite
     const esPago = D => /\bpagos?\b|gracias|\babono\b/.test(D) && !/mercado ?pago|pago ?(facil|efectivo)|servicio|recurrente/.test(D);
@@ -95,7 +120,7 @@ const LECTOR = (() => {
       const D = r.D; let e = r.ent;
       if (e === null) e = /\b(te pago|recibi|abono|haber|sueldo|remuner|planilla|deposito|intereses? ganad|transf\w* (de|recib))|devoluc|extorno/.test(D) ? true : tarjeta ? esPago(D) : signo;
       r.t = /devoluc|extorno|reversa|anulaci/.test(D) && e ? 'devolucion'
-        : tarjeta ? (e ? 'pago_tarjeta' : 'gasto')
+        : tarjeta ? (e ? 'pago_tarjeta' : r.cu && (DEUDA.test(D) || DEUDA_CU.test(D)) ? 'prestamo' : DEUDA.test(D) ? 'desembolso' : 'gasto')
           : /(cuentas? propias?|entre (mis|sus|tus) cuentas|traspaso)/.test(D) ? 'traspaso'
             : e ? 'ingreso'
               : /(pago|abono|pag)\b.*\b(tarj\w*|tc|t\.c\.?|visa|mastercard|amex|credito visa)\b/.test(D) ? 'pago_tarjeta'
