@@ -1,4 +1,5 @@
 {
+const VERSION = 6; // igual que el número de sw.js
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const hoy = () => L.iso(new Date());
@@ -248,7 +249,9 @@ const vistas = {
       ${cs.length ? sec('En qué se fue', `<ul class="l">${cs.map(c => `<li><b>${CATS[c.k]}</b><span class="amt">${plata(c.t)}</span><div class="full">${barra(c.t / cs[0].t * 100)}</div></li>`).join('')}</ul>`) : ''}
       ${th ? sec(`Tus hormigas salen más los ${N[ds.reduce((a, b) => b.t > a.t ? b : a).n]}`, `<div class="cols" style="height:150px">${ds.map(d => `<div><span>${d.t ? Math.round(d.t) : ''}</span><i class="h" style="height:${d.t / dm * 100}px"></i><span>${d.n}</span></div>`).join('')}</div>`) : ''}
       ${sec('Ajustes y datos', `<div class="row">${bot('ajustes', 'Ajustes', 'alt')}${bot('csv', 'Descargar movimientos (CSV)', 'alt')}</div>`)}
-      ${sec('Copia de respaldo', `<p style="margin-bottom:12px">Tus datos están solo en este equipo. Si lo pierdes o borras la app, se van con él. Guarda una copia cifrada cada semana; también sirve para pasar tus datos a otro equipo.</p><p class="${cfg().copia && L.days(cfg().copia, hoy()) < 15 ? 'soft' : 'warn'}" style="margin-bottom:12px">${cfg().copia ? 'Última copia: ' + fecha(cfg().copia) : 'Aún no tienes ninguna copia.'}</p><div class="row">${bot('copia', 'Hacer una copia')}${bot('restaura', 'Restaurar una copia', 'alt')}</div>`)}`;
+      ${sec('Copia de respaldo', `<p style="margin-bottom:12px">Tus datos están solo en este equipo. Si lo pierdes o borras la app, se van con él. Guarda una copia cifrada cada semana; también sirve para pasar tus datos a otro equipo.</p><p class="${cfg().copia && L.days(cfg().copia, hoy()) < 15 ? 'soft' : 'warn'}" style="margin-bottom:12px">${cfg().copia ? 'Última copia: ' + fecha(cfg().copia) : 'Aún no tienes ninguna copia.'}</p><div class="row">${bot('copia', 'Hacer una copia')}${bot('restaura', 'Restaurar una copia', 'alt')}</div>`)}
+      ${sec('Versión de la app', `<p style="margin-bottom:12px">Tienes la versión ${VERSION}. Actualizarla no borra tus datos.</p>${bot('actualiza', 'Buscar actualización', 'alt')}`)}
+      ${sec('Empezar de cero', `<p style="margin-bottom:12px">Borra todo lo que anotaste en este equipo: gastos, ingresos, deudas, metas y ajustes.</p>${bot('cero', 'Borrar todo', 'alt')}`)}`;
   }
 };
 const filaPres = x => `<li><b>${CATS[x.k]}</b><span class="amt ${x.g > x.v ? 'warn' : ''}">${sol(x.g)} de ${sol(x.v)}</span><div class="full">${barra(x.g / x.v * 100, x.g >= x.v * .8 ? 'w' : '')}</div>${x.g > x.v ? `<span class="full warn sm">Te pasaste por ${plata(L.r2(x.g - x.v))}</span>` : x.g >= x.v * .8 ? `<span class="full sm">Te quedan ${plata(L.r2(x.v - x.g))}</span>` : ''}</li>`;
@@ -452,6 +455,14 @@ FORM.copia = () => {
       LOCAL.cifra(docs, n.k).then(t => LOCAL.descarga({ filename: `hormiguita-copia-${hoy()}.json`, data: t })).then(() => { guardar('cfg', { copia: hoy() }); toast('Copia creada. Comprueba que quedó guardada en Archivos.'); }).catch(e => { if (e?.code !== 'declined') toast('No se pudo crear la copia. Intenta otra vez.'); });
     } });
 };
+FORM.cero = () => {
+  if (modo === 'demo') return toast('Sal de los datos de ejemplo primero.');
+  form({ nom: 'cero', t: 'Borrar todo', b: 'Borrar todo', v: {}, foco: 'x', campos: [['x', 'Para confirmar, escribe BORRAR', 'txt', { ayuda: 'Se borra todo lo de este equipo. Si quieres conservarlo, cierra esto y haz antes una copia de respaldo.' }]],
+    ok(n) {
+      if (n.x.toUpperCase() !== 'BORRAR') return ['x', 'Escribe BORRAR para confirmar.'];
+      const antes = docs; cola.then(() => LOCAL.reemplaza({})).then(() => { V.tab = 'inicio'; V.mes = L.per(hoy()); V.cuts = {}; pintar(); scrollTo(0, 0); toast('Listo: la app quedó vacía.', () => LOCAL.reemplaza(antes)); }).catch(() => toast('No se pudo borrar. Intenta otra vez.'));
+    } });
+};
 function restaura() {
   if (!listo()) return; if (modo === 'demo') return toast('Sal de los datos de ejemplo para restaurar los tuyos.');
   I = {}; $('#imp').innerHTML = `<div class="row sb"><h2 id="it">Restaurar una copia</h2><button class="txt" data-a="cierraI">Cerrar</button></div><form id="fc" novalidate><p style="grid-column:1/-1">La copia <b>reemplaza todo</b> lo que hay en este equipo.</p><label>Copia<input class="f" type="file" id="c-a" accept=".json,application/json"></label><label>Clave de la copia<input class="f" type="password" id="c-k" autocomplete="off"></label><p class="err warn" role="alert" hidden></p><div class="row"><button class="btn" type="submit">Reemplazar con la copia</button></div></form>`;
@@ -609,9 +620,9 @@ function revisa() {
   boton(); $('#imp').scrollTop = 0;
 }
 const tot = (F, k) => { const s = c => F.filter(([r]) => r.c === c && ((k === 'i') === (r.t === 'ingreso' || r.t === 'devolucion' || (r.t === 'pago_tarjeta' && esCred(I))))).reduce((t, [r]) => t + r.m, 0), a = s('PEN'), b = s('USD'); return plata(L.r2(a)) + (b ? ' y ' + plata(L.r2(b), 'USD') : ''); };
-function boton() { const n = I.filas.filter(r => r.ok).length, d = I.filas.some(r => r.deu), b = $('#i-g'); b.disabled = !n && !d; b.style.opacity = n || d ? 1 : .5; b.textContent = !n && d ? 'Guardar préstamos en Pagos' : n ? `Guardar ${n} ${n === 1 ? 'movimiento' : 'movimientos'}` : 'Marca alguno para guardar'; }
+function boton() { const n = I.filas.filter(r => r.ok).length, d = I.filas.some(r => r.deu), c = I.mal?.length, b = $('#i-g'); b.disabled = !n && !d && !c; b.style.opacity = n || d || c ? 1 : .5; b.textContent = !n && d ? 'Guardar préstamos en Pagos' : !n && c ? `Quitar ${c === 1 ? 'el movimiento mal guardado' : `los ${c} mal guardados`}` : n ? `Guardar ${n} ${n === 1 ? 'movimiento' : 'movimientos'}` : 'Marca alguno para guardar'; }
 function guardaI() {
-  const ok = I.filas.filter(r => r.ok); let tc = null; const deu = I.filas.filter(r => r.deu); if (!ok.length && !deu.length) return;
+  const ok = I.filas.filter(r => r.ok); let tc = null; const deu = I.filas.filter(r => r.deu); if (!ok.length && !deu.length && !I.mal?.length) return;
   if (ok.some(r => r.c === 'USD')) { tc = L.num($('#i-tc').value); if (!(tc > 0)) { const e = $('#fr .err'); e.textContent = 'Escribe el tipo de cambio para los movimientos en dólares.'; e.hidden = false; $('#i-tc').focus(); return; } }
   const M = {}, reg = {}, ts = Date.now(), nuevos = [];
   deu.forEach((r, i) => {
@@ -633,9 +644,9 @@ function guardaI() {
   }
   const mal = I.mal || []; for (const x of mal) guardar('m-' + L.per(x.f), { items: { [x.id]: null } });
   for (const id in M) guardar(id, { items: M[id] });
-  if (ok.length) { V.mes = L.per(ok[0].f); V.tab = 'gastos'; } else { V.tab = 'pagos'; V.sub = 'prestamos'; }
+  if (ok.length || !nuevos.length) { V.mes = L.per((ok[0] || mal[0]).f); V.tab = 'gastos'; } else { V.tab = 'pagos'; V.sub = 'prestamos'; }
   cierraI(); pintar(); scrollTo(0, 0);
-  toast(`Listo: ${ok.length} ${ok.length === 1 ? 'movimiento guardado' : 'movimientos guardados'}${nuevos.length ? ` y ${nuevos.length === 1 ? 'un préstamo' : nuevos.length + ' préstamos'} en Pagos` : ''}.`, () => { nuevos.forEach(borrar); for (const [p, k, a] of abs) guardar(p, { ab: { [k]: a } }); for (const id in M) guardar(id, { items: Object.fromEntries(Object.keys(M[id]).map(k => [k, null])) }); for (const x of mal) ponMov(x.id, limpio(x)); });
+  toast(!ok.length && !nuevos.length ? `Listo: quité ${mal.length === 1 ? 'un movimiento mal guardado' : mal.length + ' movimientos mal guardados'}.` : `Listo: ${ok.length} ${ok.length === 1 ? 'movimiento guardado' : 'movimientos guardados'}${nuevos.length ? ` y ${nuevos.length === 1 ? 'un préstamo' : nuevos.length + ' préstamos'} en Pagos` : ''}.`, () => { nuevos.forEach(borrar); for (const [p, k, a] of abs) guardar(p, { ab: { [k]: a } }); for (const id in M) guardar(id, { items: Object.fromEntries(Object.keys(M[id]).map(k => [k, null])) }); for (const x of mal) ponMov(x.id, limpio(x)); });
 }
 $('#imp').addEventListener('close', () => { I?.ctl?.abort(); I = null; });
 $('#imp').addEventListener('change', e => { if (e.target.id === 'i-p2') { I.p = e.target.value; I.auto = false; try { interpreta(I); } catch { toast('No pude leerlo así. Prueba con otra opción.'); } return; } const t = e.target, r = I?.filas?.[t.dataset.i]; if (!r) return; if (t.dataset.c === 'ok') { r.ok = t.checked; boton(); } else if (t.dataset.c === 'deu') { r.deu = t.checked; boton(); } else if (t.value.startsWith('p-')) { r.pd = t.value; r.cat = 'deudas'; r.h = false; r.toc = true; $(`#imp [data-a=hormI][data-id="${t.dataset.i}"]`)?.setAttribute('aria-pressed', false); const a = $('#i-av'); a.hidden = false; a.textContent = `Se descontará de lo que le debes a ${docs[r.pd].n}.`; }
@@ -656,12 +667,13 @@ const A = {
   pagaTar(id) { if (!listo()) return; const t = doc(id), d = t && tarjeta(t).pagar; if (d) { guardar(id, { pag: { [d.per]: true } }); toast(`${t.n}: marcaste ${plata(d.m)} como pagado.`, () => guardar(id, { pag: { [d.per]: false } })); } },
   metaHormiga(m) { FORM.meta(null, { n: 'Ahorro hormiga', m: m * 12, v: L.addD(hoy(), 365) }); },
   sem(k) { if (listo()) guardar('cfg', { reto: { h: { ['s' + k]: !cfg().reto.h?.['s' + k] } } }); },
+  actualiza() { buscaVersion(true); }, recarga() { location.reload(); },
   importar() { subir(); }, restaura() { restaura(); }, cierraI() { cierraI(); }, hormI(i) { const r = I.filas[i]; r.h = !r.h; $(`#imp [data-a=hormI][data-id="${i}"]`).setAttribute('aria-pressed', r.h); },
   cierra() { cerrar(); }, borraF() { const f = F.del; cerrar(); f(); }, csv, ics,
   demo() { if (!listo()) return; real = { docs, modo }; modo = 'demo'; docs = ejemplo(); pintar(); scrollTo(0, 0); }, salir() { modo = real.modo; docs = real.docs; if (ultimo) aplicar(ultimo); else pintar(); scrollTo(0, 0); }
 };
 for (const k of ['loan', 'pagaLoan', 'tar', 'fijo', 'pagaFijo', 'pers', 'abono', 'meta', 'aporte']) A[k] = id => { const o = id ? doc(id) : null; if (!id || o) FORM[k](o); };
-for (const k of ['pres', 'reto', 'ajustes', 'copia']) A[k] = () => FORM[k]();
+for (const k of ['pres', 'reto', 'ajustes', 'copia', 'cero']) A[k] = () => FORM[k]();
 document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b) A[b.dataset.a](b.dataset.id); });
 document.addEventListener('submit', e => { e.preventDefault(); if (e.target.id === 'fi') leeArchivo(); else if (e.target.id === 'fr') guardaI(); else if (e.target.id === 'fc') restauraYa(); else if (F) enviar(); });
 $('#dlg').addEventListener('close', () => { F = null; });
@@ -696,5 +708,21 @@ function conecta() {
   }, () => { modo = 'mem'; pintar(); });
 }
 pintar(); conecta();
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+// Versión nueva: se descarga sola y se aplica apenas no haya nada a medio llenar
+let hayNueva = false;
+function aplicaVersion() { if (hayNueva && !pend && !$('#dlg').open && !$('#imp').open) location.reload(); }
+async function buscaVersion(avisa) {
+  try {
+    const r = await navigator.serviceWorker.getRegistration(); if (!r) throw 0;
+    if (avisa) toast('Buscando…'); await r.update();
+    if (avisa && !r.installing && !r.waiting && !hayNueva) toast(`Ya tienes la última versión (${VERSION}).`); else if (avisa) toast('Descargando la versión nueva. La app se abrirá de nuevo sola.');
+  } catch { if (avisa) toast('No se pudo buscar. Revisa tu conexión e intenta otra vez.'); }
+}
+if ('serviceWorker' in navigator) {
+  const habia = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!habia) return; hayNueva = true; aplicaVersion(); });
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) buscaVersion(false); });
+  for (const d of ['#dlg', '#imp']) $(d).addEventListener('close', () => setTimeout(aplicaVersion, 7000));
+}
 }
