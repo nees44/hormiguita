@@ -304,8 +304,9 @@ function enviar() {
 function cerrar() { F = null; $('#dlg').close(); }
 
 const DIA = { max: 31, medio: 1 };
-const medios = () => ({ ...PAGO, ...Object.fromEntries(lista('t-').map(t => [t.id, t.n])) });
+const medios = () => ({ ...PAGO, credito: 'Otra tarjeta de crédito', ...Object.fromEntries(lista('t-').map(t => [t.id, t.n])) });
 const esTar = v => String(v.p).startsWith('t-');
+const esCred = v => esTar(v) || v.p === 'credito';
 const sugiere = v => ['antojos', 'delivery'].includes(v.cat) || (v.cat === 'transporte' && /taxi|uber|didi|cabify|indrive|yango/i.test(v.n)) || (['ocio', 'compras', 'otros'].includes(v.cat) && L.num(v.m) * (v.c === 'USD' ? L.num(v.tc) || 3 : 1) <= cfg().umbral);
 const FORM = {
   mov(x, pre = {}) {
@@ -460,12 +461,13 @@ function subir() {
   I = { p: 'debito' }; const d = $('#imp');
   d.innerHTML = `<div class="row sb"><h2 id="it">Subir estado de cuenta</h2><button class="txt" data-a="cierraI">Cerrar</button></div>
     ${`<form id="fi" novalidate><label>Archivo<small>PDF, Excel o CSV de tu banco o billetera</small><input class="f" type="file" id="i-a" accept=".pdf,.csv,.txt,.xls,.xlsx"></label>
-    <label>¿De qué es?<select class="f" id="i-p"><option value="debito">Cuenta o tarjeta de débito</option><option value="yape">Yape o Plin</option>${lista('t-').map(t => `<option value="${esc(t.id)}">Crédito: ${esc(t.n)}</option>`).join('')}</select><small>Si es de una tarjeta de crédito que no ves aquí, primero agrégala en Pagos, Tarjetas.</small></label>
+    <label>¿De qué es?<select class="f" id="i-p"><option value="">Elige una opción</option>${opcI('')}</select><small>Si agregas tu tarjeta en Pagos, Tarjetas, también calculo cuánto te toca pagar.</small></label>
     <label id="i-kl" hidden>Clave del PDF<input class="f" type="password" id="i-k" autocomplete="off"></label>
     <p class="err warn" role="alert" hidden></p><p class="full sm" id="i-e" role="status" style="grid-column:1/-1"></p><div class="row"><button class="btn" type="submit">Leer movimientos</button></div>
     <p class="soft sm" style="grid-column:1/-1">La lectura se hace en este equipo, sin internet: el archivo no se envía ni se guarda. Los movimientos que apruebes quedan solo en este equipo.</p></form>`}`;
   if (!d.open) d.showModal();
 }
+const opcI = p => Object.entries({ debito: 'Cuenta o tarjeta de débito', yape: 'Yape o Plin', ...Object.fromEntries(lista('t-').map(t => [t.id, 'Crédito: ' + t.n])), credito: lista('t-').length ? 'Otra tarjeta de crédito' : 'Tarjeta de crédito' }).map(([k, v]) => `<option value="${esc(k)}" ${k === p ? 'selected' : ''}>${esc(v)}</option>`).join('');
 const fallaI = (yo, c) => {
   if (I !== yo) return; const e = $('#imp .err'); if (!e) return;
   e.textContent = ERR[c] || 'Se cortó la lectura. No se guardó nada; intenta otra vez.'; e.hidden = false;
@@ -473,18 +475,33 @@ const fallaI = (yo, c) => {
 };
 async function leeArchivo() {
   const yo = I, file = $('#i-a').files[0], k = $('#i-k').value; ERR.falta = 'Elige un archivo.'; if (!file) return fallaI(yo, 'falta');
+  ERR.deque = 'Elige de qué es el archivo: así sé qué es gasto y qué es ingreso.'; if (!$('#i-p').value) return fallaI(yo, 'deque');
   $('#fi .err').hidden = true; $('#fi [type=submit]').disabled = true; $('#i-e').textContent = 'Leyendo en tu dispositivo…'; yo.p = $('#i-p').value;
   try {
     const d = yo.doc = await IMP.texto(file, k); if (I !== yo) return;
     if (d.lineas.join('').trim().length < 40) throw { code: 'vacio' };
-    const x = LECTOR.lee(d.filas, { tarjeta: esTar(yo), hoy: hoy(), umbral: cfg().umbral, tabla: d.tabla });
-    const filas = IMP.limpia(x, '', { cats: CATS, hoy: hoy(), corte: x.corte }); filas.forEach(r => r.visto = true); yo.dudas = x.dudas;
-    if (!filas.length) { throw { code: 'nada' }; }
-    prepara(filas, yo);
+    if (!esCred(yo) && LECTOR.esCredito(d.filas)) { yo.p = 'credito'; yo.auto = true; }
+    interpreta(yo);
   } catch (e) { fallaI(yo, e?.code || 'x'); }
 }
+function interpreta(yo) {
+  const d = yo.doc, x = LECTOR.lee(d.filas, { tarjeta: esCred(yo), hoy: hoy(), umbral: cfg().umbral, tabla: d.tabla });
+  const filas = IMP.limpia(x, '', { cats: CATS, hoy: hoy(), corte: x.corte }); filas.forEach(r => r.visto = true); yo.dudas = x.dudas;
+  if (!filas.length) throw { code: 'nada' };
+  prepara(filas, yo);
+}
+// Compras de tarjeta que antes se guardaron como ingreso, y pagos de tarjeta guardados como gasto
+function malGuardados(filas, G) {
+  const libres = G.filter(g => ['debito', 'yape'].includes(g.p) && !g.r), out = [], k = s => IMP.clave(String(s).replace(/ \(cuota .*$/, ''));
+  for (const r of filas) {
+    const mal = r.t === 'gasto' ? 'i' : r.t === 'pago_tarjeta' ? 'g' : ''; if (!mal) continue;
+    const i = libres.findIndex(g => g.k === mal && g.c === r.c && Math.abs(g.m - r.m) < .005 && (g.f === r.f || r.cu) && k(g.n) === k(r.n));
+    if (i > -1) out.push(...libres.splice(i, 1));
+  }
+  return out;
+}
 function prepara(filas, yo) {
-  const R = cfg().reglas || {}, G = movs();
+  const R = cfg().reglas || {}, mal = yo.mal = esCred(yo) ? malGuardados(filas, movs()) : [], G = movs().filter(x => !mal.includes(x));
   IMP.repetidos(filas, G);
   const tj = esTar(yo) && doc(yo.p), enC = tj ? G.filter(x => x.p === yo.p && x.q > 1) : [];
   const usados = new Set();
@@ -508,9 +525,12 @@ function enlaza(r, usados) {
 }
 const filaI = (r, i) => `<li><label class="ck"><input type="checkbox" id="i-c${i}" data-i="${i}" data-c="ok" ${r.ok ? 'checked' : ''}><span><b>${esc(r.n)}</b><small>${fecha(r.f)}${r.t !== 'gasto' ? ', ' + TX[r.t].toLowerCase() : ''}${r.r ? ', paga ' + esc(docs[r.r.id]?.n) : ''}${r.rep ? ', ya lo tienes registrado' : ''}</small>${r.visto ? '' : '<small class="warn">No encontré este monto en el archivo. Revísalo.</small>'}</span></label><span class="amt ${r.t === 'ingreso' ? 'good' : ''}">${r.t === 'ingreso' ? '+ ' : ''}${plata(r.m, r.c)}</span>${r.t === 'gasto' ? `<div class="full row"><select class="f" style="flex:1 1 150px;width:auto" id="i-s${i}" data-i="${i}" data-c="cat" aria-label="Categoría de ${esc(r.n)}">${Object.entries(CATS).map(([k, v]) => `<option value="${k}" ${k === r.cat ? 'selected' : ''}>${v}</option>`).join('')}</select><button type="button" class="chip" data-a="hormI" data-id="${i}" aria-pressed="${r.h}">Hormiga</button></div>` : ''}</li>`;
 function revisa() {
-  const F = I.filas.map((r, i) => [r, i]), nu = F.filter(([r]) => cuenta(r.t) && !r.rep), no = F.filter(([r]) => !cuenta(r.t) || r.rep), usd = F.some(([r]) => r.c === 'USD');
+  const F = I.filas.map((r, i) => [r, i]), nu = F.filter(([r]) => cuenta(r.t) && !r.rep), no = F.filter(([r]) => !cuenta(r.t) || r.rep), ing = F.filter(([r]) => r.t === 'ingreso').length, usd = F.some(([r]) => r.c === 'USD');
   $('#imp').innerHTML = `<div class="row sb"><h2 id="it">Revisa antes de guardar</h2><button class="txt" data-a="cierraI">Cancelar</button></div>
-    <form id="fr" novalidate style="display:block"><p>Compara estos totales con los de tu estado de cuenta: salieron <b>${tot(F, 'g')}</b> y entraron <b>${tot(F, 'i')}</b>.</p>
+    <form id="fr" novalidate style="display:block"><label style="margin-bottom:12px">Lo leí como<select class="f" id="i-p2">${opcI(I.p)}</select>${I.auto ? '<small>Este archivo parece de una tarjeta de crédito. Si no lo es, cámbialo aquí.</small>' : ''}</label>
+    ${!esCred(I) && ing > 2 && ing > F.length / 2 ? '<p class="warn" style="margin-bottom:12px">Casi todo salió como ingreso. Si es de una tarjeta de crédito, cámbialo arriba.</p>' : ''}
+    ${I.mal.length ? `<p class="warn" style="margin-bottom:12px">Al guardar, quitaré ${I.mal.length === 1 ? 'un movimiento que antes se guardó mal' : I.mal.length + ' movimientos que antes se guardaron mal'}: ${I.mal.map(x => `${esc(x.n)} (${x.k === 'i' ? 'como ingreso' : 'como gasto'}, ${plata(x.m, x.c)})`).join('; ')}.</p>` : ''}
+    <p>Compara estos totales con los de tu estado de cuenta: salieron <b>${tot(F, 'g')}</b> y entraron <b>${tot(F, 'i')}</b>.</p>
     ${usd ? `<label style="margin-top:12px">Tipo de cambio<small>Soles por dólar</small><input class="f" id="i-tc" inputmode="decimal" autocomplete="off" value="${esc(I.tc)}"></label>` : ''}
     ${nu.length ? `<ul class="l">${nu.map(x => filaI(...x)).join('')}</ul>` : '<p style="margin-block:14px"><b>No hay movimientos nuevos.</b></p>'}
     ${no.length ? `<details><summary style="min-height:44px;padding-block:10px;font-weight:600;cursor:pointer">No se sumarán: ${no.length}</summary><p class="soft sm">Repetidos, pagos de tarjeta, traspasos entre tus cuentas y devoluciones. Marca uno si sí debe contar.</p><ul class="l">${no.map(x => filaI(...x)).join('')}</ul></details>` : ''}
@@ -519,7 +539,7 @@ function revisa() {
     <div class="pie"><p class="err warn" role="alert" hidden></p><button class="btn" type="submit" id="i-g"></button></div></form>`;
   boton(); $('#imp').scrollTop = 0;
 }
-const tot = (F, k) => { const s = c => F.filter(([r]) => r.c === c && ((k === 'i') === (r.t === 'ingreso' || r.t === 'devolucion' || (r.t === 'pago_tarjeta' && esTar(I))))).reduce((t, [r]) => t + r.m, 0), a = s('PEN'), b = s('USD'); return plata(L.r2(a)) + (b ? ' y ' + plata(L.r2(b), 'USD') : ''); };
+const tot = (F, k) => { const s = c => F.filter(([r]) => r.c === c && ((k === 'i') === (r.t === 'ingreso' || r.t === 'devolucion' || (r.t === 'pago_tarjeta' && esCred(I))))).reduce((t, [r]) => t + r.m, 0), a = s('PEN'), b = s('USD'); return plata(L.r2(a)) + (b ? ' y ' + plata(L.r2(b), 'USD') : ''); };
 function boton() { const n = I.filas.filter(r => r.ok).length, b = $('#i-g'); b.disabled = !n; b.style.opacity = n ? 1 : .5; b.textContent = n ? `Guardar ${n} ${n === 1 ? 'movimiento' : 'movimientos'}` : 'Marca alguno para guardar'; }
 function guardaI() {
   const ok = I.filas.filter(r => r.ok); let tc = null; if (!ok.length) return;
@@ -531,12 +551,13 @@ function guardaI() {
   });
   const c = { ...(tc ? { tc } : {}), ...(Object.keys(reg).length ? { reglas: reg } : {}) };
   if (Object.keys(c).length) guardar('cfg', c);
+  const mal = I.mal || []; for (const x of mal) guardar('m-' + L.per(x.f), { items: { [x.id]: null } });
   for (const id in M) guardar(id, { items: M[id] });
   V.mes = L.per(ok[0].f); V.tab = 'gastos'; cierraI(); pintar(); scrollTo(0, 0);
-  toast(`Listo: ${ok.length} ${ok.length === 1 ? 'movimiento guardado' : 'movimientos guardados'}.`, () => { for (const id in M) guardar(id, { items: Object.fromEntries(Object.keys(M[id]).map(k => [k, null])) }); });
+  toast(`Listo: ${ok.length} ${ok.length === 1 ? 'movimiento guardado' : 'movimientos guardados'}.`, () => { for (const id in M) guardar(id, { items: Object.fromEntries(Object.keys(M[id]).map(k => [k, null])) }); for (const x of mal) ponMov(x.id, limpio(x)); });
 }
 $('#imp').addEventListener('close', () => { I?.ctl?.abort(); I = null; });
-$('#imp').addEventListener('change', e => { const t = e.target, r = I?.filas?.[t.dataset.i]; if (!r) return; if (t.dataset.c === 'ok') { r.ok = t.checked; boton(); } else r.cat = t.value; });
+$('#imp').addEventListener('change', e => { if (e.target.id === 'i-p2') { I.p = e.target.value; I.auto = false; try { interpreta(I); } catch { toast('No pude leerlo así. Prueba con otra opción.'); } return; } const t = e.target, r = I?.filas?.[t.dataset.i]; if (!r) return; if (t.dataset.c === 'ok') { r.ok = t.checked; boton(); } else r.cat = t.value; });
 
 /* ---------- Acciones ---------- */
 const A = {

@@ -20,7 +20,9 @@ const LECTOR = (() => {
   const COL = [['sale', /^(cargos?|debe|debitos?|retiros?|salidas?|egresos?)$/], ['entra', /^(abonos?|haber|creditos?|depositos?|ingresos?|entradas?)$/], ['saldo', /^saldo$/], ['pen', /^(soles|s\/\.?|mn|m\.n\.)$/], ['usd', /^(dolares|us\$|usd|\$|me|m\.e\.)$/], ['monto', /^(importe|monto|valor)$/], ['mon', /^moneda$/], ['fecha', /^fechas?$/], ['desc', /^(descripcion|concepto|detalle|movimientos?|establecimiento|comercio|consumos?|operacion)$/], ['tipo', /^tipo$/]];
   const DIN = ['sale', 'entra', 'saldo', 'pen', 'usd', 'monto'];
   function cabecera(f) {
-    const c = []; for (const w of f) for (const p of sin(w.s).split(/[\s/|()*:]+(?=\S)|[*:)]+$/).concat(/^s\/\.?$/i.test(w.s) ? ['s/'] : [])) for (const [k, r] of COL) if (p && r.test(p) && !c.some(o => o.k === k && o.x === w.x)) c.push({ k, x: w.x, x2: w.x2 });
+    // «Tarjeta de crédito» en un título no es la columna «Crédito»
+    const tit = i => /^creditos?\W*$/.test(sin(f[i].s)) && /\b(tarjetas?|lineas?)( de)?$/.test(sin(f.slice(Math.max(0, i - 2), i).map(w => w.s).join(' ')));
+    const c = []; for (const [i, w] of f.entries()) if (!tit(i)) for (const p of sin(w.s).split(/[\s/|()*:]+(?=\S)|[*:)]+$/).concat(/^s\/\.?$/i.test(w.s) ? ['s/'] : [])) for (const [k, r] of COL) if (p && r.test(p) && !c.some(o => o.k === k && o.x === w.x)) c.push({ k, x: w.x, x2: w.x2 });
     return c;
   }
   const NO = /\b(saldo (anterior|inicial|final|al|contable|disponible|deudor)|sub ?total|total (de|del|cargos|abonos|facturado|a pagar|general|soles|dolares|mes)|totales|pago (minimo|total|del mes)|linea de credito|ultimo dia de pago|fecha (de )?(corte|cierre|pago|vencimiento))\b/;
@@ -30,6 +32,13 @@ const LECTOR = (() => {
   function nombre(o) {
     let n = o.replace(/(?<!\d)9\d{2}[ -]?\d{3}[ -]?\d{3}(?!\d)/g, ' ').replace(/\b[\dXx*]{6,}\b/g, ' ').replace(/^\s*\d{3,}\s+/, ' ').replace(/\s+consumo\s*$/i, '').replace(/^(compra( en| pos)?|consumo( en)?|cargo( por)?|pos|visa|mc)\b[\s:*-]+/i, '').replace(/[*_|]+/g, ' ').replace(/\s+/g, ' ').trim();
     return titulo(n || o).slice(0, 60) || 'Movimiento';
+  }
+
+  // Un estado de tarjeta de crédito trae varios de estos datos; uno de débito, casi nunca
+  function esCredito(filas) {
+    const S = filas.map(f => sin(f.map(w => w.s).join(' '))).join('\n');
+    const n = [/pago minimo/, /linea de credito/, /(ultimo dia|fecha limite|fecha maxima) de pago/, /pago total|total a pagar|deuda total/, /disposicion(es)? de efectivo/, /estado de cuenta\D{0,30}tarjetas? de credito/, /credito (disponible|utilizado)/].filter(r => r.test(S)).length;
+    return n >= (/cuenta (de )?(ahorros?|corriente|sueldo)|saldo contable/.test(S) ? 3 : 2);
   }
 
   function lee(filas, { tarjeta, hoy, umbral, tabla }) {
@@ -68,16 +77,23 @@ const LECTOR = (() => {
       const m = cu && can.length > 2 ? can[can.length - 1] : can.find(m => ['sale', 'entra', 'pen', 'usd', 'monto'].includes(m.k)) || can[tarjeta ? can.length - 1 : 0];
       const desc = resto.filter(w => !ms.some(x => x.w === w) && !/^(s\/\.?|us\$|\$|-|\+|\d{1,2}\/\d{1,2})$/i.test(w.s) && !/^\d{1,2}:\d{2}/.test(w.s)).map(w => w.s).join(' ').replace(/\s+/g, ' ').trim(), D = sin(desc);
       let ent = m.k === 'entra' ? true : m.k === 'sale' ? false : null;
-      if (m.neg) { signo = true; if (ent === null) ent = tarjeta; }
+      const porSigno = ent === null; if (m.neg) { signo = true; if (porSigno) ent = tarjeta; }
       const sv = sal ? sal.v * (sal.neg ? -1 : 1) : null, dif = sv !== null && prev !== null ? L.r2(sv - prev) : null;
       if (!tarjeta && dif !== null && Math.abs(Math.abs(dif) - m.v) < .006) ent = dif > 0; // el saldo confirma si entró o salió
       if (sv !== null) prev = sv;
       const monC = tabla && f.find(w => cols.some(c => c.k === 'mon' && c.x === w.x)), usd = m.k === 'usd' || m.usd || (monC && /us|dol|\$/i.test(monC.s)) || (m.k !== 'pen' && !monC && (/\b(us\$|usd)/i.test(t) || mon === 'USD'));
-      movs.push({ f: F, o: desc || 'Movimiento', D, m: m.v, c: usd ? 'USD' : 'PEN', ent, cu: cu ? cu[0] : null });
+      movs.push({ f: F, o: desc || 'Movimiento', D, neg: m.neg, porSigno, m: m.v, c: usd ? 'USD' : 'PEN', ent, cu: cu ? cu[0] : null });
     });
+    // En tarjetas, unos bancos ponen el pago en negativo y otros las compras: decide lo que más se repite
+    const esPago = D => /\bpagos?\b|gracias|\babono\b/.test(D) && !/mercado ?pago|pago ?(facil|efectivo)|servicio|recurrente/.test(D);
+    if (tarjeta && signo) {
+      const s = movs.filter(r => r.porSigno), neg = s.filter(r => r.neg), pos = s.filter(r => !r.neg);
+      const alReves = neg.length > pos.length && !neg.some(r => esPago(r.D));
+      for (const r of s) r.ent = /devoluc|extorno|reversa|anulaci/.test(r.D) ? true : alReves ? !r.neg : r.neg;
+    }
     for (const r of movs) {
       const D = r.D; let e = r.ent;
-      if (e === null) e = /\b(te pago|recibi|abono|haber|sueldo|remuner|planilla|deposito|intereses? ganad|transf\w* (de|recib))|devoluc|extorno/.test(D) ? true : tarjeta ? /\bpago\b|gracias/.test(D) : signo;
+      if (e === null) e = /\b(te pago|recibi|abono|haber|sueldo|remuner|planilla|deposito|intereses? ganad|transf\w* (de|recib))|devoluc|extorno/.test(D) ? true : tarjeta ? esPago(D) : signo;
       r.t = /devoluc|extorno|reversa|anulaci/.test(D) && e ? 'devolucion'
         : tarjeta ? (e ? 'pago_tarjeta' : 'gasto')
           : /(cuentas? propias?|entre (mis|sus|tus) cuentas|traspaso)/.test(D) ? 'traspaso'
@@ -86,10 +102,10 @@ const LECTOR = (() => {
                 : /prestamo|cuota.*(credito|prest)|credito (personal|efectivo|hipotec|vehic)/.test(D) ? 'prestamo' : 'gasto';
       r.cat = r.t === 'gasto' ? cat(D) : null; r.n = nombre(r.o);
       r.h = r.t === 'gasto' && (['antojos', 'delivery'].includes(r.cat) && r.c === 'PEN' && r.m <= umbral * 5 || r.cat === 'transporte' && /uber|didi|cabify|indrive|yango|taxi/.test(D) || ['ocio', 'compras', 'comida'].includes(r.cat) && r.c === 'PEN' && r.m <= umbral);
-      delete r.D; delete r.ent;
+      delete r.D; delete r.ent; delete r.neg; delete r.porSigno;
     }
     return { corte, movs, dudas };
   }
-  return { lee, fecha, monto };
+  return { lee, esCredito, fecha, monto };
 })();
 if (typeof module !== 'undefined') module.exports = LECTOR;
